@@ -11,6 +11,7 @@ Plus 与上游独立编号。这里记录 Plus 每次发布的变化和同步内
 - **账号池限流**：`throttled` 现在会冷却并切换账号，不再让健康账号闲置；不改变默认可持久选择的账号。
 - **任务本地应答重试**：`tool_local` 的 ACK / 上传 / 完成遇到 429、5xx、网络或非 JSON 时，有界重试 3 次；仍响应取消。
 - **模型目录热路径**：adapter 改用已解析的 `peekModels() ?? DOUBAO_MODELS`，避免 TTL 过期时在模型解析请求中同步扫描 Preferences/LevelDB；后台刷新后仍通过 `notifyAdapters()` 更新。
+- **未配置网关时不再强制网关**：上游 1.8.1 把没有网关配置的新安装也送到 `127.0.0.1:18791`，但插件不包含也不启动 `doubao-gw`。现在只有用户明确指定 gateway（`DSH_DOUBAO_UPSTREAM=gateway` / `DSH_DOUBAO_GATEWAY=1`），或提供了 `DOUBAO_GW_URL`、`DOUBAO_GW_API_KEY`、`DOUBAO_GW_KEY_FILE`、`~/.dsh/doubao-gw.json` 时才走网关；否则用原直连链路。`DSH_DOUBAO_UPSTREAM=direct` 仍可强制直连。
 
 ## 1.8.1 — 2026-12-19
 

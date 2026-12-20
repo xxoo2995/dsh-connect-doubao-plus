@@ -101,8 +101,13 @@ export function gatewayConfig(): GatewayConfig {
 /**
  * Whether the plugin's upstream egress goes through doubao-gw.
  *
- * ON by default (this is the replacement). `DSH_DOUBAO_UPSTREAM=direct` — or
- * `DSH_DOUBAO_GATEWAY=0` — restores the original in-plugin direct egress.
+ * The gateway is opt-in through configuration: an explicit upstream=gateway
+ * (or the legacy DSH_DOUBAO_GATEWAY=1), or a gateway URL/API key in the
+ * environment or its config file. A fresh install with no gateway configured
+ * keeps the original in-plugin direct egress; otherwise 1.8.1 would send every
+ * turn to a localhost gateway that the plugin does not ship or start.
+ * `DSH_DOUBAO_UPSTREAM=direct` (or `DSH_DOUBAO_GATEWAY=0`) always restores
+ * the direct path.
  */
 export function gatewayEnabled(): boolean {
   const up = (process.env.DSH_DOUBAO_UPSTREAM ?? '').trim().toLowerCase()
@@ -110,8 +115,22 @@ export function gatewayEnabled(): boolean {
   if (up === 'gateway' || up === 'gw' || up === 'on' || up === '1') return true
   if (up === 'direct' || up === 'native' || up === 'off' || up === '0') return false
   const gw = (process.env.DSH_DOUBAO_GATEWAY ?? '').trim().toLowerCase()
+  if (gw === '1' || gw === 'true' || gw === 'on' || gw === 'yes') return true
   if (gw === '0' || gw === 'false' || gw === 'off' || gw === 'no') return false
-  return true
+  return gatewayConfigured()
+}
+
+/** Whether the user supplied a gateway endpoint/key (env, key file, or config file). */
+function gatewayConfigured(): boolean {
+  if ((process.env.DOUBAO_GW_URL ?? '').trim() !== '') return true
+  if ((process.env.DOUBAO_GW_API_KEY ?? '').trim() !== '') return true
+  const keyFile = (process.env.DOUBAO_GW_KEY_FILE ?? '').trim()
+  if (keyFile !== '' && existsSync(keyFile)) return true
+  try {
+    return existsSync(GATEWAY_CONFIG_PATH())
+  } catch {
+    return false
+  }
 }
 
 /** Synthetic credentials so the shim's credential/roster checks pass without a plugin browser login. */

@@ -256,13 +256,22 @@ afterEach(async () => {
 })
 
 describe('doubao-gateway config', () => {
-  it('is on by default, forced by DSH_DOUBAO_UPSTREAM=gateway, and restorable to direct', () => {
+  it('is on with gateway config, off without it, forced by upstream=gateway, and restorable to direct', () => {
     // beforeEach sets DSH_DOUBAO_UPSTREAM=gateway (wins over the suite's DSH_DOUBAO_GATEWAY=0).
     expect(gatewayEnabled()).toBe(true)
-    // default install: no env at all → gateway mode unless explicitly killed.
+    // A configured gateway stays selected without an explicit env flag.
     delete process.env.DSH_DOUBAO_UPSTREAM
     delete process.env.DSH_DOUBAO_GATEWAY
     expect(gatewayEnabled()).toBe(true)
+    // A fresh install ships no gateway config; direct egress must remain the
+    // default instead of routing every turn at a gateway nobody started.
+    process.env.DOUBAO_GW_CONFIG = join(home, 'missing-gateway.json')
+    expect(gatewayEnabled()).toBe(false)
+    // A configured endpoint is enough to opt back in.
+    process.env.DOUBAO_GW_URL = 'http://127.0.0.1:18791'
+    expect(gatewayEnabled()).toBe(true)
+    delete process.env.DOUBAO_GW_URL
+    process.env.DOUBAO_GW_CONFIG = join(home, 'doubao-gw.json')
     process.env.DSH_DOUBAO_GATEWAY = '0'
     expect(gatewayEnabled()).toBe(false)
     // an explicit "gateway" wins over the legacy kill switch (tests/tools)
