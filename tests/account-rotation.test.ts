@@ -39,6 +39,12 @@ describe('rotationFor', () => {
     expect(rotationFor('rate_limited')).toEqual({ rotate: true, cooldown: true, persist: false })
   })
 
+  it('rotates a per-account throttle without moving the default account', () => {
+    // HTTP 429 / bare 710022004 is persisted against this account. Leaving it
+    // selected while a healthy pool member exists made every turn fail locally.
+    expect(rotationFor('throttled')).toEqual({ rotate: true, cooldown: true, persist: false })
+  })
+
   it.each([
     'network',
     'upstream',

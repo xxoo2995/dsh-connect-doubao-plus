@@ -21,6 +21,7 @@ vi.mock('../src/doubao-stats.ts', () => ({ DoubaoStatsTracker: class {} }))
 vi.mock('../src/doubao-quota.ts', () => ({ fetchQuota: vi.fn() }))
 vi.mock('../src/doubao-discovery.ts', () => ({
   liveModels: () => DOUBAO_MODELS,
+  peekModels: () => DOUBAO_MODELS,
   refreshDiscovery: async () => DOUBAO_MODELS,
 }))
 vi.mock('../src/doubao-shim.ts', () => ({

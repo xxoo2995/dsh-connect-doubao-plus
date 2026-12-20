@@ -51,6 +51,13 @@ export function rotationFor(kind: DoubaoErrorKind): RotationVerdict {
     // Risk control on one account; the request itself was fine.
     case 'rate_limited':
       return { rotate: true, cooldown: true, persist: false }
+    // A bare 429 / ungraded 710022004 is recorded as a per-account throttle by
+    // the upstream queue. Treating it as a universal failure left a healthy
+    // pool member idle while every turn retried the throttled account. Rotate
+    // for this turn and cool it locally, but do not migrate the user's default
+    // account for a transient rate limit.
+    case 'throttled':
+      return { rotate: true, cooldown: true, persist: false }
     // Everything else fails the same way on every account: a dead socket, a 5xx,
     // a missing local runtime, a body over the byte wall, moderated wording, or a
     // project id belonging to someone else.

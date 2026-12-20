@@ -8,7 +8,24 @@
  * instead of inheriting whatever the account happens to be doing.
  */
 import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { afterAll } from 'vitest'
+
+/**
+ * Nothing in the suite may read or write the developer's real `~/.dsh`.
+ * Several suites construct the real shim without pointing every path at a
+ * fixture; the debounced ConversationStore would then overwrite
+ * `~/.dsh/doubao-conversation-bindings.json` with fake conversation ids.
+ * Point HOME (and Windows' USERPROFILE, which homeDir() prefers) at a private
+ * directory for every test file before any suite initializes a store.
+ */
+const isolatedHome = mkdtempSync(join(tmpdir(), 'dsh-doubao-test-home-'))
+process.env.HOME = isolatedHome
+process.env.USERPROFILE = isolatedHome
+afterAll(() => {
+  rmSync(isolatedHome, { recursive: true, force: true })
+})
 
 process.env.DSH_DOUBAO_RISK_STATE_PATH = join(tmpdir(), `dsh-doubao-test-circuit-${process.pid}.json`)
 process.env.DSH_DOUBAO_RISK_COOLDOWN_MS = '0'

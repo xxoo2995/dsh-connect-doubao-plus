@@ -2,6 +2,16 @@
 
 Plus 与上游独立编号。这里记录 Plus 每次发布的变化和同步内容，原项目的发布历史见[上游更新记录](<./CHANGELOG.md>)。
 
+## 未发布 — 审计修复（xxoo2995 fork）
+
+- **推理档位真正生效**：修正 adapter→shim 的 `mid` 拼写断链（选「中」被当成默认「高」），保留自动模型声明但不在命名表中的数字档位（8），并修正 4/5 档模型把 `high` 映射到末档导致中间档位不可达的问题。`Off` 现在映射到 shim 已有的深度思考关闭分支，不再仍以最低档思考。
+- **工作任务使用当前 Session 的工作目录**：adapter 用 PiAiAdapter 的 `prepareHeaders` 把 `sessionId` 对应的 DSH `workingDirectory` 通过私有请求头传给 loopback shim；任务参数与 `.sessions` 记账都使用该目录，不再落在整个 Host 进程的 `process.cwd()`。没有这两个服务时仍保留原有环境变量回退。
+- **测试不再写真实 `~/.dsh`**：Vitest 全局把 HOME/USERPROFILE 指到临时目录；此前若直接运行测试，可能用假会话污染 `doubao-conversation-bindings.json`。
+- **风控状态文件**：锁内读改写强制从磁盘读取，避免 5 秒缓存覆盖另一进程刚写下的冷却；状态未变化时不再整份重写。
+- **账号池限流**：`throttled` 现在会冷却并切换账号，不再让健康账号闲置；不改变默认可持久选择的账号。
+- **任务本地应答重试**：`tool_local` 的 ACK / 上传 / 完成遇到 429、5xx、网络或非 JSON 时，有界重试 3 次；仍响应取消。
+- **模型目录热路径**：adapter 改用已解析的 `peekModels() ?? DOUBAO_MODELS`，避免 TTL 过期时在模型解析请求中同步扫描 Preferences/LevelDB；后台刷新后仍通过 `notifyAdapters()` 更新。
+
 ## 1.8.1 — 2026-12-19
 
 - **反代逻辑替换为本机 `doubao-gw` 网关**：新增 `src/doubao-gateway.ts`，`streamChat` / `stopGeneration` / `ensureProject` 等在网关模式委托给 `http://127.0.0.1:18791`（配置 `~/.dsh/doubao-gw.json`）；模型发现改读网关 `/v1/models?include_keys=1`，只读额度改读 `/v1/quota`（原窗口解析器不变），`doctor` / `probe` 改查网关；Seedream 生图走 `x-doubao-skill: imageGen` + `doubao_images` 帧；`~/.dsh/doubao-accounts.json` 的浏览器登录仍保留给账号面板/签到。可用 `DSH_DOUBAO_UPSTREAM=direct`（或 `DSH_DOUBAO_GATEWAY=0`）回退原直连。网关模式为无状态对话：禁用会话延续、忽略项目绑定、图片附件明确拒绝。

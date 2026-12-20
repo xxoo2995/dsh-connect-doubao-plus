@@ -411,13 +411,14 @@ export interface ChatRequestOptions {
    */
   skill?: DoubaoSkillName
   /**
-   * Reasoning effort: `low` | `mid` | `high`, mapping to `reasoning_effort`
-   * 3 / 4 / 5.
+   * Reasoning effort id. The known ids map to `reasoning_effort` 3 / 4 / 5 / 6
+   * / 7; a client-menu ordinal with no named id (自动 uses 8) is preserved as
+   * its decimal spelling.
    *
    * Defaults to 高 (5), the level the desktop app itself starts on. All three
    * values were read off the running client — see {@link DOUBAO_REASONING_LEVELS}.
    */
-  reasoningLevel?: 'low' | 'mid' | 'high' | 'xhigh' | 'max'
+  reasoningLevel?: string
   /**
    * `option.agent_mode` / `ext.agent_mode`.
    *
@@ -1553,31 +1554,61 @@ async function runToolLocalResponder(
    */
   declaredTools: readonly InboundTool[],
   onToolCalls: (calls: EmulatedToolCall[]) => void,
+  /** DSH Session cwd supplied by the adapter; falls back to the env/process default. */
+  workspace?: string,
 ): Promise<boolean> {
   let localOperationRejected = false
   const msToken = credentials.pairs.get('msToken')
   // Same identity as the task turn that produced these calls: the session is a
   // web session, and a second identity here would be the same mismatch again.
   const postToolJson = async (endpoint: string, payload: unknown): Promise<Record<string, any> | undefined> => {
-    const url = buildQueryUrl(endpoint, msToken)
-    const headers = buildHeaders(credentials, {
-      'content-type': 'application/json',
-      accept: 'application/json, text/plain, */*',
-    })
-    delete headers['last-event-id']
-    // The responder belongs to the turn's credentials, not to whatever session
-    // is current when an ACK happens to leave: if the turn started before a
-    // re-login, its rotations must be rejected even though it is still running.
-    const res = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
-    })
-    absorbSetCookies(credentials, res.headers, epoch)
-    const text = await res.text()
-    if (!res.ok) throw new Error(`Doubao task endpoint failed with HTTP ${res.status}`)
-    return JSON.parse(text) as Record<string, any>
+    const attemptPost = async (): Promise<Record<string, any>> => {
+      const url = buildQueryUrl(endpoint, msToken)
+      const headers = buildHeaders(credentials, {
+        'content-type': 'application/json',
+        accept: 'application/json, text/plain, */*',
+      })
+      delete headers['last-event-id']
+      // The responder belongs to the turn's credentials, not to whatever session
+      // is current when an ACK happens to leave: if the turn started before a
+      // re-login, its rotations must be rejected even though it is still running.
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        ...(signal ? { signal } : {}),
+      })
+      absorbSetCookies(credentials, res.headers, epoch)
+      const text = await res.text()
+      if (!res.ok) {
+        const error = new Error(`Doubao task endpoint failed with HTTP ${res.status}`) as Error & { retryable?: boolean }
+        error.retryable = res.status === 429 || res.status >= 500
+        throw error
+      }
+      try {
+        return JSON.parse(text) as Record<string, any>
+      } catch {
+        const error = new Error('Doubao task endpoint returned invalid JSON') as Error & { retryable?: boolean }
+        error.retryable = true
+        throw error
+      }
+    }
+    let lastError: unknown
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      signal?.throwIfAborted()
+      try {
+        return await attemptPost()
+      } catch (error: unknown) {
+        lastError = error
+        const retryable = (error as { retryable?: unknown })?.retryable === true || error instanceof TypeError
+        if (!retryable || signal?.aborted || attempt === 2) throw error
+        // An ACK / upload / complete can hit a transient network or 5xx fault
+        // while the task agent is still waiting for that exact response. Giving
+        // up after one attempt strands the task until its stream watchdog fires.
+        await delay(250 * (attempt + 1), signal)
+      }
+    }
+    throw lastError
   }
 
   let seq = 0
@@ -1631,7 +1662,7 @@ async function runToolLocalResponder(
          */
         const bookkeeping = isTaskBookkeeping(commandName, inputObj)
         if (bookkeeping) {
-          const outcome = await applyTaskBookkeeping(inputObj)
+          const outcome = await applyTaskBookkeeping(inputObj, workspace)
           try {
             const uploaded = await postToolJson(TOOL_LOCAL_UPLOAD_ENDPOINT, {
               device_id: clientParam('device_id'),
@@ -1851,6 +1882,7 @@ async function streamOnce(
         epoch,
         options.declaredTools ?? [],
         (calls) => { taskToolCalls = calls },
+        options.workspace,
       )
         .then((rejected) => { localOperationRejected = rejected })
         .catch(() => {})
@@ -1952,10 +1984,12 @@ const RISK_STATE_TTL_MS = 5_000
 /** Keyed by PATH as well: the mirror must never answer for another file. */
 let riskStateMirror: { path: string; at: number; state: ScopedRiskState | undefined } | undefined
 
-function readRiskState(): ScopedRiskState | undefined {
+function readRiskState(force = false): ScopedRiskState | undefined {
   const path = riskStatePath()
   const now = Date.now()
   if (
+    !force
+    &&
     riskStateMirror !== undefined
     && riskStateMirror.path === path
     && now - riskStateMirror.at < RISK_STATE_TTL_MS
@@ -2256,8 +2290,15 @@ function updateRiskState(mutate: (state: ScopedRiskState) => ScopedRiskState): v
     }
   }
   try {
-    const root = (readRiskState() ?? {}) as ScopedRiskState
-    writeRiskState(mutate(root))
+    // This is a read-modify-write under a cross-process lock: using the
+    // five-second TTL mirror here can overwrite a cooldown another host just
+    // wrote. Only the lock-free read hot path may trust the mirror.
+    const root = (readRiskState(true) ?? {}) as ScopedRiskState
+    const next = mutate(root)
+    // A successful turn clears this account's cooldown on every request. When
+    // there was nothing to clear the reducer returns the same object; rewriting
+    // an unchanged state under a synchronous lock is pure hot-path overhead.
+    if (next !== root) writeRiskState(next)
   } finally {
     try { unlinkSync(lock) } catch { /* already gone */ }
   }

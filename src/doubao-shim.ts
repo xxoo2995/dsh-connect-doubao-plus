@@ -84,6 +84,7 @@ import {
   preferAccount,
   rotationFor,
 } from './doubao-rotation.ts'
+import { decodeWorkspaceHeader, DOUBAO_WORKSPACE_HEADER } from './doubao-workspace.ts'
 import {
   DOUBAO_IMAGE_MODEL_ID,
   DOUBAO_MODELS,
@@ -351,17 +352,28 @@ function isInboundChatRequest(body: unknown): body is InboundChatRequest {
  */
 function toDoubaoLevel(
   spelling: string | null | undefined,
-): 'low' | 'mid' | 'high' | 'xhigh' | 'max' | undefined {
+): string | undefined {
   switch (spelling) {
     case 'minimal':
     case 'low':    return 'low'
+    // The adapter emits 3/4/5 as low/mid/high. `mid` is the value pi-ai sends
+    // for the model's own middle rung — it never arrives spelled `medium` when
+    // the adapter created the request, so accepting only that spelling lost
+    // the choice and fell back to the default (high) rung.
+    case 'mid':    return 'mid'
     case 'medium': return 'mid'
     case 'high':   return 'high'
     // Declared by the client menu for DeepSeek / Kimi / 2.1 Max. They used to be
     // clamped to 高 here, which made the top two rungs of those models unreachable.
     case 'xhigh':  return 'xhigh'
     case 'max':    return 'max'
-    default:       return undefined
+    default:
+      // A menu can publish an ordinal outside the named ladder (自动 declares
+      // its middle rung as 8). levelIdOf() correctly preserves that ordinal;
+      // pass the numeric spelling through instead of dropping it here.
+      return typeof spelling === 'string' && /^\d{1,3}$/.test(spelling)
+        ? spelling
+        : undefined
   }
 }
 
@@ -428,7 +440,7 @@ export function requestOptions(
   },
 ): {
   modelKey?: string
-  reasoningLevel?: 'low' | 'mid' | 'high' | 'xhigh' | 'max'
+  reasoningLevel?: string
   skill?: DoubaoSkillName
   deepThink?: boolean
   taskMode?: boolean
@@ -2014,6 +2026,10 @@ function createTurnStopper(): {
         return
       }
       const parsed = body.value
+      // Per-Session working directory from the provider adapter. This is
+      // routing metadata, never forwarded upstream; task-mode requests use it
+      // for the workspace they declare and for their local bookkeeping.
+      const requestedWorkspace = decodeWorkspaceHeader(req.headers[DOUBAO_WORKSPACE_HEADER])
       const imageModel = isImageModel(parsed.model)
       const sessionKey = sessionKeyOf(parsed.messages)
       // A repeated opening, an image request or a browser relay is a fresh turn.
@@ -2034,7 +2050,10 @@ function createTurnStopper(): {
         : await pickTurnAccount(turnRoster, accountSwitching, preferred?.id)
       if (res.destroyed) return
       const credentials = picked.credentials
-      const selectedOptions = requestOptions(parsed)
+      const selectedOptions = {
+        ...requestOptions(parsed),
+        ...(requestedWorkspace === undefined ? {} : { workspace: requestedWorkspace }),
+      }
 
       // Refuse before spending quota when the account has no headroom.
       //

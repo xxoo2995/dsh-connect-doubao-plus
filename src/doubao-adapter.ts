@@ -25,6 +25,7 @@ import { resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { PiAiAdapterOptions, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import { MAX_IMAGES_PER_TURN, MAX_IMAGE_BYTES } from './doubao-image-input.ts'
+import { DOUBAO_WORKSPACE_HEADER, encodeWorkspaceHeader } from './doubao-workspace.ts'
 import type { DoubaoShim } from './doubao-shim.ts'
 import { DOUBAO_STREAM_IDLE_TIMEOUT_MS } from './doubao-http-response.ts'
 import {
@@ -87,9 +88,11 @@ const REQUEST_IMAGE_BUDGETS = {
  * Doubao's own ids are sent as the values so the shim can hand them straight to
  * `streamChat` without a second lookup — see `toDoubaoLevel` in the shim.
  *
- * Doubao has no "off": the weakest published level is 低, so `off` maps to it
- * rather than to nothing. A model that declares no reasoning pins every level,
- * so the picker cannot request thinking from a route that will not honour it.
+ * DSH supplies its own `off` option when the map has a string for it. Doubao
+ * has no equivalent wire value for that option, so `off` maps to the literal
+ * `off` marker understood by the shim (which switches deep thinking off).
+ * Mapping it to the weakest thinking rung made the picker say "Off" while the
+ * request still turned thinking on.
  */
 function thinkingLevelMap(info: DoubaoModelInfo): Record<string, string | null> {
   const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -102,8 +105,9 @@ function thinkingLevelMap(info: DoubaoModelInfo): Record<string, string | null> 
   //
   // The rungs are the MODEL's own, from the client menu: GLM publishes 低/高/最高
   // (3/5/7) and would answer 中 with whatever it likes, so a shared ladder either
-  // offers levels a model cannot honour or hides ones it can. `minimal` and `off`
-  // collapse onto the model's weakest rung, because Doubao has no "off".
+  // offers levels a model cannot honour or hides ones it can. `minimal` collapses
+  // onto the model's weakest rung; `off` stays a separate marker: the shim uses
+  // it to disable deep thinking instead of treating it as a thinking level.
   const rungs = ladderOf(info)
   const weakest = levelIdOf(rungs[0]!)
   const pick = (index: number): string | null => {
@@ -114,13 +118,17 @@ function thinkingLevelMap(info: DoubaoModelInfo): Record<string, string | null> 
     minimal: weakest,
     low: pick(0),
     medium: rungs.length >= 2 ? pick(1) : null,
-    high: pick(rungs.length - 1),
+    // These are positional labels from DSH's generic ladder, not Doubao's own
+    // names. A 5-rung model must map high/xhigh/max to rungs 2/3/4; mapping
+    // high to the last rung skipped rung 2 entirely and made high == max.
+    // `pick` already clamps short ladders, so a 3-rung model still has a high.
+    high: pick(2),
     // Only declared when the model actually has the top rungs; pi-ai reads a
     // `null` as "not offered" and an absent key as "not offered" too, so
     // omitting them is what keeps a 3-rung model a 3-rung model.
     ...(rungs.length >= 4 ? { xhigh: pick(3) } : { xhigh: null }),
     ...(rungs.length >= 5 ? { max: pick(4) } : { max: null }),
-    off: weakest,
+    off: 'off',
   }
 }
 
@@ -184,6 +192,13 @@ export interface DoubaoAdapter {
 
 export interface DoubaoAdapterOptions {
   resolveAttachments?: PiAiAdapterOptions['resolveAttachments']
+  /**
+   * Resolve the current DSH Session's working directory. The adapter receives
+   * only a sessionId in its transport-header context; the plugin supplies this
+   * closure so task-mode workspace paths are per-session instead of inheriting
+   * the long-lived host process's cwd.
+   */
+  resolveWorkspace?: (sessionId: string | undefined) => string | undefined
   shim: DoubaoShim
   /** Initial ticked ids, or undefined for "never configured". */
   enabledModelIds?: string[] | undefined
@@ -310,6 +325,15 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): DoubaoAdapte
     profiles: () => profiles,
     auth: INERT_AUTH,
     ...(options.resolveAttachments && { resolveAttachments: options.resolveAttachments }),
+    prepareHeaders: (request, headers) => {
+      try {
+        const encoded = encodeWorkspaceHeader(options.resolveWorkspace?.(request.sessionId))
+        if (encoded !== undefined) headers.set(DOUBAO_WORKSPACE_HEADER, encoded)
+      } catch {
+        // Losing the optional workspace hint must not fail an otherwise valid call.
+      }
+      return headers
+    },
     // The shim's per-process shared secret becomes the OpenAI apiKey, which
     // pi-ai sends as `Authorization: Bearer`. The shim validates it and never
     // forwards it upstream.

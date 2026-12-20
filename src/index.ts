@@ -366,11 +366,55 @@ export function apply(ctx: DoubaoPluginContext, config: ReturnType<typeof Config
         /* registration may have already been disposed */
       }
     }
+    // DSH can serve several Sessions with different working directories from
+    // this one Host process. Resolve the Session named on each model request
+    // instead of using process.cwd(): the latter is whatever directory the app
+    // happened to launch from, not the workspace the task claims to operate in.
+    let resolveWorkspaceForSession: ((sessionId: string | undefined) => string | undefined) | undefined
+    try {
+      ctx.inject(['agents', 'workingDirectory'], (workspaceCtx: never) => {
+        const child = workspaceCtx as unknown as {
+          agents?: { get(id: string): { session?: unknown } | undefined }
+          workingDirectory?: { get(session: unknown): string }
+          effect?: (fn: () => (() => void) | void) => unknown
+        }
+        const agents = child.agents
+        const workingDirectory = child.workingDirectory
+        if (agents === undefined || workingDirectory === undefined) return
+        const resolver = (sessionId: string | undefined): string | undefined => {
+          if (sessionId === undefined || sessionId === '') return undefined
+          try {
+            const agent = agents.get(sessionId)
+            if (agent?.session === undefined) return undefined
+            const cwd = workingDirectory.get(agent.session)
+            return typeof cwd === 'string' && cwd !== '' ? cwd : undefined
+          } catch {
+            return undefined
+          }
+        }
+        resolveWorkspaceForSession = resolver
+        const clear = (): void => {
+          if (resolveWorkspaceForSession === resolver) resolveWorkspaceForSession = undefined
+        }
+        if (typeof child.effect === 'function') child.effect(() => clear)
+        else ctx.effect(() => clear)
+      })
+    } catch (error: unknown) {
+      // Workspace metadata is optional on hosts without these services; the
+      // task path retains its documented environment-variable fallback.
+      ctx.logger.warn?.('dsh-connect-doubao-plus: session workspace lookup unavailable', error)
+    }
     const { adapter, invalidate, setEnabledModelIds } = createDoubaoAdapter({
       shim,
       enabledModelIds: effectiveIds(current),
-      modelsProvider: liveModels,
+      // Model resolution is on every request's hot path. liveModels() may
+      // synchronously rescan Preferences and LevelDB when its TTL lapses;
+      // peekModels() is the already-resolved snapshot. Discovery refreshes in
+      // the background and notifyAdapters() invalidates this adapter after it
+      // lands, so the next request sees the new list without blocking disk I/O.
+      modelsProvider: () => peekModels() ?? DOUBAO_MODELS,
       resolveAttachments: () => ctx.get?.('attachments'),
+      resolveWorkspace: sessionId => resolveWorkspaceForSession?.(sessionId),
       onBaseUrlReady: notifyAdapters,
     })
     invalidateAdapter = invalidate
